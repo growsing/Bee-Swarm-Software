@@ -1,0 +1,109 @@
+# ir_swarm 统一参数 —— 所有默认值与 gather.py 实测调优值一致
+# 注意: chip 在 Ubuntu 上须用 `gpioinfo | grep GPIO22` 复核，不一定是 4！
+
+ir_tx:
+  ros__parameters:
+    mode: beacon            # 默认 beacon TDMA；临时对比 NEC 时用 ./set_drone.sh <id> nec
+    # ---- NEC 模式 ----
+    interval: 0.25          # 发射周期 s
+    interval_jitter: 0.15   # 发射随机抖动 0~150ms（60%周期：打破双机TX同步锁死，实测50ms不够）
+    pre_window_s: 0.075     # 发射预告窗时长 s（NEC帧实际约68ms+DDS余量；原0.12高估52ms，
+                            #   把 ir_rx 盲窗占空比推到62%→帧率减半，勿随意调大）
+    address: 170            # 0xAA 聚集信令地址
+    command: 187            # 0xBB 聚集信令命令
+    # ---- Beacon TDMA 模式 ----
+    drone_id: 0             # 本机编号（TDMA 时槽号）。122=0，123=1，三号机=2，每架必须不同！
+    tdma_slots: 3           # 时槽数 = 集群最大机数。三机配置；两机也正常跑（空槽无影响，
+                            #   一架掉电自动降级为两机）。改此值所有飞机必须同步改！
+    tdma_slot_width_ms: 33.0  # 时槽宽度 ms：3×33=99 < 100 → 三机仍各 10Hz。
+                              #   下限 ~22ms（对方发射须避开本机聋区 ~18ms+同步抖动 2ms）
+    tdma_min_cycle_ms: 100.0  # 周期下限 ms → 周期=max(3×33,100)=100ms
+    deaf_reroll_cycles: 5     # 聋区自解：N 个周期收不到同类信标即相位步进 ±30ms
+                              #   （随发射频率自适应：100ms 周期下=0.5s 判死联，
+                              #   一步跨出 23ms 聋区，退避翻倍上限 15s；收帧即复位）
+    # ---- 通用 ----
+    pwm_channel: 0          # GPIO12
+    pwm_chip: 0
+    pwm_freq: 38000
+    pwm_duty: 50
+    boost_priority: true
+
+ir_rx:
+  ros__parameters:
+    chip: 4                 # 首机实测确认（gpiofind GPIO22 → gpiochip4 22），换新机时复核
+    ir_gpio: 22             # TSOP34438
+    spi_bus: 0
+    spi_device: 0
+    spi_speed: 1000000
+    nec_tolerance_us: 500.0 # 引导码容差（400→500：救回被 TSOP AGC 恢复期压短至 ~8.5ms 的引导 mark；真撞坏帧由反码校验拦截）
+    idle_timeout_us: 50000.0  # 帧空闲判定（原版120ms；NEC 模式用此值。
+                              #   beacon 模式下 ir_rx 检测到短发射窗会自动切 3000us，
+                              #   防止相邻时槽两帧并成一帧，无需手改）
+    sample_period: 0.01     # 【已废弃·代码不读】早期 ADC 连续采样（现为帧头内同步采样）
+    strength_period: 0.1    # 【已废弃·代码不读】早期 strength 定时发布（现随帧发布）
+    noise_floor_init: 585.0 # 占位值（开机校准后自动覆盖）
+    noise_cal_s: 3.0        # 开机底噪校准时长 s（0=跳过校准，用 noise_floor_init 值）
+    noise_floor_alpha: 0.02     # 【已废弃·代码不读】早期自适应底噪遗留
+    noise_floor_freeze_s: 0.6   # 【已废弃·代码不读】早期自适应底噪遗留
+    channel_dirs: ['右', '后', '左', '前']    # CH0~CH3（与原 gather.py 代码一致；
+    channel_angles: [90.0, 180.0, 270.0, 0.0] # 原启动打印"CH0=前"与代码矛盾，以实物标定为准）
+    verbose: false            # 逐帧调试日志（排查接收问题时开，正式运行保持关闭）
+    self_shield: false        # 物理隔板模式（true=收发全双工无软件避让，需确认隔板有效后开启）
+    blind_guard_s: 0.005      # 盲窗前移量 s（补偿 TxWindow 的 DDS 传输延迟）
+    blind_afterglow_s: 0.02   # 发射后 AGC 余辉 s（TSOP 实测恢复约20ms；原0.03偏保守。
+                              #   若统计行"自收">0 或无效帧暴涨，调回 0.025~0.03）
+
+uwb_reader:
+  ros__parameters:
+    port: /dev/ttyACM0
+    baud: 921600
+    rate: 20.0
+
+mavlink_bridge:
+  ros__parameters:
+    port: /dev/ttyAMA0      # 飞控须已配置串口波特率 460800
+    baud: 460800
+    state_rate: 2.0
+
+gather_behavior:
+  ros__parameters:
+    mod_reliable: 4.0       # 模长可靠阈值（≈4.2m 信号不可辨）
+    mod_hold: 30.0          # 保持距离阈值：模数低于此值停止靠近（≈1.5~1.8m）
+    mod_retreat: 60.0       # 远离阈值：模数高于此值后退（≈1.1~1.3m）。
+                            #   按 2026-11-12 定标反查（1.2m 处模数 48~69）；
+                            #   原 180 只在 0.7~0.8m 才远离，实测贴得太近
+    move_step: 0.3          # 单步位移 m
+    yaw_search_speed: 0.2   # 丢失搜寻偏航 rad/s
+    kp_dx: 0.6
+    kp_dy: 0.6
+    kp_dalt: 0.7
+    kp_dyaw: 0.3
+    field_x_min: 0.0        # 场地边界 m（按实际场地修改）
+    field_x_max: 5.6
+    field_y_min: 0.0
+    field_y_max: 4.6
+    boundary_margin: 0.5
+    swarm_address: 170      # 0xAA
+    swarm_command: 187      # 0xBB
+    channel_dirs: ['右', '后', '左', '前']    # 与 ir_rx 一致（多对端聚合的方向计算用）
+    channel_angles: [90.0, 180.0, 270.0, 0.0]
+    peer_timeout: 1.0        # 对端失联多久后退出加权决策 s（掉电自动降级为少一机）
+    peer_admit_frames: 3     # 鬼影准入：新对端编号须在窗口内连出 N 帧才入缓存
+    peer_admit_window: 0.6   #   真实对端 ~10Hz 时 0.2~0.3s 无感准入，零星误码帧凑不齐
+                             #   （2026-11-25 补回：曾因粘贴覆盖丢失，仅靠代码默认值运行）
+    test_spin_speed: 0.2     # 自旋测试角速度 rad/s（按键 2）。MAVLink NED 正值=顺时针，
+                             #   实测方向反了改负值即可；悬停测试（按键 1）不用此参数
+    status_period: 1.0       # 终端状态行刷新周期 s（1 行/s；0=恢复逐帧打印）。
+                             #   CSV 始终逐帧记录（beacon 下 10 Hz），终端只是看板
+    drone_id: 0              # 以下两项仅就绪横幅显示用，set_drone.sh 会与 ir_tx 段同步
+    mode: beacon
+    peer_confirm_timeout: 3.0  # 【已废弃，代码不读】多对端聚合前的单对端遗留，保留仅为向前兼容
+    lost_hover_s: 5.0        # 丢失多久悬停（ROS架构帧率~0.6/s，需放宽；旧系统4Hz可设2s）
+    lost_spin_s: 10.0        # 丢失多久开始旋转搜寻
+    log_period: 0.25          # 状态机检查周期 s（丢失/边界判定；不再决定 CSV 行率）
+    log_idle_period: 1.0      # 无帧时 CSV 兜底记录周期 s。有帧时每帧一行：
+                              #   2.5帧/s 记 2.5 行/s，beacon 9帧/s 就 9 行/s，不重复不漏帧
+    log_dir: runs/swarm
+    battery_warn_v: 6.8      # 低电量危险警报阈值 V（红色高亮、1s 一次，直到降落）。
+                              #   原 7.3 在爬升瞬态（实测最低 7.14V）会误报，降到 6.8
+                              #   兼顾 2S 锂电安全下限（3.4V/节）
